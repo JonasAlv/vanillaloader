@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod pe;
+mod timer;
 #[cfg(windows)]
 mod win32;
 
@@ -100,12 +101,17 @@ pub fn build_command_line(target_exe: &Path, extra_args: &[String]) -> String {
 fn main() -> ExitCode {
     let game_dir = resolve_game_dir();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let (target_exe, extra_args) = split_target_and_args(&game_dir, &raw_args);
+    let (target_exe, raw_extra_args) = split_target_and_args(&game_dir, &raw_args);
+    let (timer_mode, extra_args) = timer::parse_timer_fix_mode(&raw_extra_args);
     let dlls = load_dll_list(&game_dir);
 
     #[cfg(windows)]
     {
-        if let Err(err) = win32::launch_and_inject(&game_dir, &target_exe, &extra_args, &dlls) {
+        let enable_timer_fix =
+            timer::should_apply_timer_fix(timer_mode, timer::is_running_under_wine());
+        if let Err(err) =
+            win32::launch_and_inject(&game_dir, &target_exe, &extra_args, &dlls, enable_timer_fix)
+        {
             win32::show_error("vanillaloader", &err);
             return ExitCode::FAILURE;
         }
@@ -116,6 +122,7 @@ fn main() -> ExitCode {
     {
         let _ = (
             build_command_line(&target_exe, &extra_args),
+            timer_mode,
             dlls,
             pe::find_export_rva,
         );

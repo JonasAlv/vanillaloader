@@ -1,7 +1,7 @@
 use std::ffi::{CString, c_void};
 use std::path::Path;
 
-use crate::{build_command_line, pe};
+use crate::{build_command_line, pe, timer};
 
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const MEM_COMMIT: u32 = 0x0000_1000;
@@ -134,6 +134,7 @@ pub fn launch_and_inject(
     target_exe: &Path,
     extra_args: &[String],
     dlls: &[String],
+    enable_timer_fix: bool,
 ) -> Result<(), String> {
     if !target_exe.is_file() {
         return Err(format!(
@@ -157,7 +158,11 @@ pub fn launch_and_inject(
     // SAFETY: ProcessInformation is zero-initialized before passing to CreateProcessA.
     let mut pi: ProcessInformation = unsafe { std::mem::zeroed() };
 
-    let creation_flags = if dlls.is_empty() { 0 } else { CREATE_SUSPENDED };
+    let creation_flags = if dlls.is_empty() && !enable_timer_fix {
+        0
+    } else {
+        CREATE_SUSPENDED
+    };
 
     // SAFETY: c_exe, c_dir, and cmd_buf are valid NUL-terminated buffers; cmd_buf is writable as required by CreateProcessA.
     let created = unsafe {
@@ -182,8 +187,13 @@ pub fn launch_and_inject(
         ));
     }
 
-    if !dlls.is_empty() {
-        let inject_res = inject_all(pi.h_process, game_dir, dlls);
+    if creation_flags == CREATE_SUSPENDED {
+        let timer_res = if enable_timer_fix {
+            timer::apply_timer_fix(pi.h_process, target_exe).map(|_| ())
+        } else {
+            Ok(())
+        };
+        let inject_res = timer_res.and_then(|_| inject_all(pi.h_process, game_dir, dlls));
         if let Err(err) = inject_res {
             // SAFETY: pi.h_process and pi.h_thread are valid handles returned by CreateProcessA.
             unsafe {
