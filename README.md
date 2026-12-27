@@ -9,7 +9,7 @@ Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a
 - **Zero dependencies:** Pure Rust (`std` + Win32 `kernel32`/`user32` FFI).
 - **Non-invasive:** Leaves `WoW.exe` completely unmodified so launcher checksum verification stays clean.
 - **Simple `dlls.txt` format:** Reads `dlls.txt` from the game directory, ignoring blank lines, `#` comments, and case-insensitive duplicates.
-- **Built-in 1.12.1 timer fix:** Calibrates WoW's internal TSC timer against `QueryPerformanceCounter` and aligns it with `GetTickCount()` while suspended (same math as `VanillaFixes`, no extra DLL or background thread). Runs automatically on native Windows, auto-skips on Wine/Proton by default, and gracefully no-ops on WotLK 3.3.5a / Project Epoch.
+- **Built-in 1.12.1 timer fix:** Calibrates WoW's internal TSC timer against `QueryPerformanceCounter` and aligns it with `GetTickCount()` while suspended (same math as `VanillaFixes`, no extra DLL or background thread). Enabled by default on both Windows and Wine/Proton, and gracefully no-ops on WotLK 3.3.5a / Project Epoch.
 - **Multi-client support:** Works with Vanilla 1.12.1, WotLK 3.3.5a (including `AwesomeWotlkLib.dll` from [awesome_wotlk](https://github.com/FrostAtom/awesome_wotlk)), and Project Epoch (`AwesomeWotlkLib.dll` from [AwesomeEpoch](https://github.com/thierbig/AwesomeEpoch)).
 - **Clean injection:** Spawns `WoW.exe` with `CREATE_SUSPENDED`, injects each DLL via `VirtualAllocEx` → `WriteProcessMemory` → `CreateRemoteThread(LoadLibraryA)`, calls exported `Load()` if present, then calls `ResumeThread` and exits.
 
@@ -28,9 +28,9 @@ Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a
 
 ### Timer fix flags
 
-- **Default (no flag):** Enabled on native Windows, skipped on Wine/Proton.
-- **`--timer-fix`:** Force-enable the timer fix even on Wine/Proton (useful for testing smoothness on Linux).
-- **`--no-timer-fix`:** Force-disable the timer fix on native Windows.
+- **Default (no flag):** Enabled on both Windows and Wine/Proton.
+- **`--no-timer-fix`:** Disable the timer fix if needed.
+- **`--timer-fix`:** Explicitly force-enable the timer fix.
 
 ## Building on Linux (CachyOS / Arch)
 
