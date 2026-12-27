@@ -1,5 +1,6 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg(not(windows))]
 use std::path::Path;
 
 pub const TIME_KEEPER_RET_4: [u8; 3] = [0xC2, 0x04, 0x00];
@@ -383,6 +384,7 @@ mod win_impl {
         };
 
         let timer_to_ms = 1000.0_f64 / (ticks_per_sec as f64);
+        // SAFETY: GetTickCount has no preconditions and returns milliseconds since boot.
         let gtc = unsafe { GetTickCount() } as f64;
         let tsc = read_tsc() as f64;
         let timer_offset = gtc - (tsc * timer_to_ms);
