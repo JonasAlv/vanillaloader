@@ -73,11 +73,11 @@ pub fn parse_timer_fix_mode(extra_args: &[String]) -> (TimerFixMode, Vec<String>
     (mode, forwarded)
 }
 
-pub fn should_apply_timer_fix(mode: TimerFixMode, _is_wine: bool) -> bool {
+pub fn should_apply_timer_fix(mode: TimerFixMode, is_wine: bool) -> bool {
     match mode {
         TimerFixMode::ForceOn => true,
         TimerFixMode::ForceOff => false,
-        TimerFixMode::Auto => true,
+        TimerFixMode::Auto => !is_wine,
     }
 }
 
@@ -501,9 +501,9 @@ mod tests {
     }
 
     #[test]
-    fn should_apply_timer_fix_defaults_on() {
+    fn should_apply_timer_fix_skips_wine_in_auto_mode() {
         assert!(should_apply_timer_fix(TimerFixMode::Auto, false));
-        assert!(should_apply_timer_fix(TimerFixMode::Auto, true));
+        assert!(!should_apply_timer_fix(TimerFixMode::Auto, true));
         assert!(should_apply_timer_fix(TimerFixMode::ForceOn, true));
         assert!(!should_apply_timer_fix(TimerFixMode::ForceOff, false));
     }
