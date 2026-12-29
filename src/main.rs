@@ -107,10 +107,10 @@ fn main() -> ExitCode {
 
     #[cfg(windows)]
     {
-        let enable_timer_fix =
-            timer::should_apply_timer_fix(timer_mode, timer::is_running_under_wine());
+        let timer_backend =
+            timer::resolve_timer_backend(timer_mode, timer::is_running_under_wine());
         if let Err(err) =
-            win32::launch_and_inject(&game_dir, &target_exe, &extra_args, &dlls, enable_timer_fix)
+            win32::launch_and_inject(&game_dir, &target_exe, &extra_args, &dlls, timer_backend)
         {
             win32::show_error("vanillaloader", &err);
             return ExitCode::FAILURE;

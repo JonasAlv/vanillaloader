@@ -134,7 +134,7 @@ pub fn launch_and_inject(
     target_exe: &Path,
     extra_args: &[String],
     dlls: &[String],
-    enable_timer_fix: bool,
+    timer_backend: timer::TimerBackend,
 ) -> Result<(), String> {
     if !target_exe.is_file() {
         return Err(format!(
@@ -158,7 +158,7 @@ pub fn launch_and_inject(
     // SAFETY: ProcessInformation is zero-initialized before passing to CreateProcessA.
     let mut pi: ProcessInformation = unsafe { std::mem::zeroed() };
 
-    let creation_flags = if dlls.is_empty() && !enable_timer_fix {
+    let creation_flags = if dlls.is_empty() && timer_backend == timer::TimerBackend::None {
         0
     } else {
         CREATE_SUSPENDED
@@ -188,8 +188,8 @@ pub fn launch_and_inject(
     }
 
     if creation_flags == CREATE_SUSPENDED {
-        let timer_res = if enable_timer_fix {
-            timer::apply_timer_fix(pi.h_process, target_exe).map(|_| ())
+        let timer_res = if timer_backend != timer::TimerBackend::None {
+            timer::apply_timer_fix(pi.h_process, target_exe, timer_backend).map(|_| ())
         } else {
             Ok(())
         };

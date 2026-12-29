@@ -41,10 +41,17 @@ const SIG_TIMER_OFFSET: &[u8] = &[
 const MASK_TIMER_OFFSET: u32 = 0b1_1000_0100_0011;
 const XREF_OFFSET_TIMER_OFFSET: usize = 2;
 
+const SIG_GET_ASYNC_TIME_CLOCKS: &[u8] = &[
+    0xA1, 0x00, 0x00, 0x00, 0x00, 0x48, 0x74, 0x09, 0xFF, 0x15, 0x00, 0x00, 0x00, 0x00, 0x33, 0xD2,
+    0xC3,
+];
+const MASK_GET_ASYNC_TIME_CLOCKS: u32 = 0b1_0000_1111_1000_0111;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimerAddresses {
     pub time_keeper_thread_proc: u32,
     pub get_cpu_frequency: u32,
+    pub get_async_time_clocks: Option<u32>,
     pub use_tsc: u32,
     pub timer_ticks_per_second: u32,
     pub timer_to_milliseconds: u32,
@@ -55,7 +62,15 @@ pub struct TimerAddresses {
 pub enum TimerFixMode {
     Auto,
     ForceOn,
+    ForceQpc,
     ForceOff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerBackend {
+    None,
+    Tsc,
+    Qpc,
 }
 
 pub fn parse_timer_fix_mode(extra_args: &[String]) -> (TimerFixMode, Vec<String>) {
@@ -64,6 +79,8 @@ pub fn parse_timer_fix_mode(extra_args: &[String]) -> (TimerFixMode, Vec<String>
     for arg in extra_args {
         if arg.eq_ignore_ascii_case("--timer-fix") {
             mode = TimerFixMode::ForceOn;
+        } else if arg.eq_ignore_ascii_case("--qpc-timer") {
+            mode = TimerFixMode::ForceQpc;
         } else if arg.eq_ignore_ascii_case("--no-timer-fix") {
             mode = TimerFixMode::ForceOff;
         } else {
@@ -73,11 +90,18 @@ pub fn parse_timer_fix_mode(extra_args: &[String]) -> (TimerFixMode, Vec<String>
     (mode, forwarded)
 }
 
-pub fn should_apply_timer_fix(mode: TimerFixMode, is_wine: bool) -> bool {
+pub fn resolve_timer_backend(mode: TimerFixMode, is_wine: bool) -> TimerBackend {
     match mode {
-        TimerFixMode::ForceOn => true,
-        TimerFixMode::ForceOff => false,
-        TimerFixMode::Auto => !is_wine,
+        TimerFixMode::ForceOn => TimerBackend::Tsc,
+        TimerFixMode::ForceQpc => TimerBackend::Qpc,
+        TimerFixMode::ForceOff => TimerBackend::None,
+        TimerFixMode::Auto => {
+            if is_wine {
+                TimerBackend::None
+            } else {
+                TimerBackend::Tsc
+            }
+        }
     }
 }
 
@@ -122,10 +146,12 @@ pub fn scan_timer_addresses(image: &[u8], image_base: u32) -> Option<TimerAddres
     )?;
     let to_ms_off = find_signature(image, SIG_TIMER_TO_MILLISECONDS, MASK_TIMER_TO_MILLISECONDS)?;
     let offset_off = find_signature(image, SIG_TIMER_OFFSET, MASK_TIMER_OFFSET)?;
+    let clocks_off = find_signature(image, SIG_GET_ASYNC_TIME_CLOCKS, MASK_GET_ASYNC_TIME_CLOCKS);
 
     Some(TimerAddresses {
         time_keeper_thread_proc: image_base.checked_add(tk_off as u32)?,
         get_cpu_frequency: image_base.checked_add(freq_off as u32)?,
+        get_async_time_clocks: clocks_off.and_then(|o| image_base.checked_add(o as u32)),
         use_tsc: read_u32_le(image, use_tsc_off + XREF_OFFSET_USE_TSC)?,
         timer_ticks_per_second: read_u32_le(image, ticks_off + XREF_OFFSET_TIMER_TICKS_PER_SECOND)?,
         timer_to_milliseconds: read_u32_le(image, to_ms_off + XREF_OFFSET_TIMER_TO_MILLISECONDS)?,
@@ -178,6 +204,14 @@ pub fn build_rel32_jmp(from_addr: u32, to_addr: u32) -> [u8; 5] {
     [0xE9, b[0], b[1], b[2], b[3]]
 }
 
+pub fn build_qpc_clocks_stub(qpc_addr: u32) -> [u8; 17] {
+    let b = qpc_addr.to_le_bytes();
+    [
+        0x83, 0xEC, 0x08, 0x54, 0xB8, b[0], b[1], b[2], b[3], 0xFF, 0xD0, 0x58, 0x5A, 0xC3, 0x90,
+        0x90, 0x90,
+    ]
+}
+
 #[cfg(windows)]
 pub use win_impl::{apply_timer_fix, is_running_under_wine};
 
@@ -192,6 +226,7 @@ pub fn is_running_under_wine() -> bool {
 pub fn apply_timer_fix(
     _h_process: *mut std::ffi::c_void,
     _target_exe: &Path,
+    _backend: TimerBackend,
 ) -> Result<bool, String> {
     Ok(false)
 }
@@ -202,8 +237,8 @@ mod win_impl {
     use std::path::Path;
 
     use super::{
-        TIME_KEEPER_RET_4, build_get_cpu_frequency_stub, build_rel32_jmp, build_time_keeper_stub,
-        scan_timer_addresses,
+        TIME_KEEPER_RET_4, TimerBackend, build_get_cpu_frequency_stub, build_qpc_clocks_stub,
+        build_rel32_jmp, build_time_keeper_stub, scan_timer_addresses,
     };
 
     const MEM_COMMIT: u32 = 0x0000_1000;
@@ -402,7 +437,32 @@ mod win_impl {
         Some((image_base, size_of_image))
     }
 
-    pub fn apply_timer_fix(h_process: *mut c_void, target_exe: &Path) -> Result<bool, String> {
+    fn resolve_qpc_addr() -> Option<u32> {
+        let kernel32 = CString::new("kernel32.dll").ok()?;
+        let proc_name = CString::new("QueryPerformanceCounter").ok()?;
+        // SAFETY: kernel32.dll is always loaded in Win32/Wine processes.
+        let addr = unsafe {
+            let h = GetModuleHandleA(kernel32.as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            GetProcAddress(h, proc_name.as_ptr())
+        };
+        if addr.is_null() {
+            None
+        } else {
+            Some(addr as usize as u32)
+        }
+    }
+
+    pub fn apply_timer_fix(
+        h_process: *mut c_void,
+        target_exe: &Path,
+        backend: TimerBackend,
+    ) -> Result<bool, String> {
+        if backend == TimerBackend::None {
+            return Ok(false);
+        }
         let Some((image_base, size_of_image)) = read_pe_image_bounds(target_exe) else {
             return Ok(false);
         };
@@ -428,15 +488,45 @@ mod win_impl {
         let Some(addrs) = scan_timer_addresses(&image[..bytes_read], image_base) else {
             return Ok(false);
         };
-        let Some(ticks_per_sec) = calibrate_tsc() else {
-            return Ok(false);
-        };
 
-        let timer_to_ms = 1000.0_f64 / (ticks_per_sec as f64);
-        // SAFETY: GetTickCount has no preconditions and returns milliseconds since boot.
-        let gtc = unsafe { GetTickCount() } as f64;
-        let tsc = read_tsc() as f64;
-        let timer_offset = gtc - (tsc * timer_to_ms);
+        let (ticks_per_sec, timer_to_ms, timer_offset) = match backend {
+            TimerBackend::None => return Ok(false),
+            TimerBackend::Tsc => {
+                let Some(ticks) = calibrate_tsc() else {
+                    return Ok(false);
+                };
+                let to_ms = 1000.0_f64 / (ticks as f64);
+                // SAFETY: GetTickCount has no preconditions and returns milliseconds since boot.
+                let gtc = unsafe { GetTickCount() } as f64;
+                let tsc = read_tsc() as f64;
+                (ticks, to_ms, gtc - (tsc * to_ms))
+            }
+            TimerBackend::Qpc => {
+                let Some(clocks_addr) = addrs.get_async_time_clocks else {
+                    return Ok(false);
+                };
+                let Some(qpc_fn) = resolve_qpc_addr() else {
+                    return Ok(false);
+                };
+                let mut freq: i64 = 0;
+                let mut qpc: i64 = 0;
+                // SAFETY: freq and qpc are valid stack pointers; GetTickCount has no preconditions.
+                let (freq_ok, qpc_ok, gtc) = unsafe {
+                    let f = QueryPerformanceFrequency(&mut freq);
+                    let c = QueryPerformanceCounter(&mut qpc);
+                    let t = GetTickCount();
+                    (f, c, t)
+                };
+                if freq_ok == 0 || qpc_ok == 0 || freq <= 0 {
+                    return Ok(false);
+                }
+                let qpc_stub = build_qpc_clocks_stub(qpc_fn);
+                write_remote_bytes(h_process, clocks_addr, &qpc_stub)?;
+                let ticks = freq as u64;
+                let to_ms = 1000.0_f64 / (ticks as f64);
+                (ticks, to_ms, (gtc as f64) - ((qpc as f64) * to_ms))
+            }
+        };
 
         let stub = build_time_keeper_stub(&addrs, ticks_per_sec, timer_to_ms, timer_offset);
         // SAFETY: Allocates a small RWX page in the suspended target process for the TimeKeeper stub.
@@ -494,6 +584,11 @@ mod tests {
         assert_eq!(mode, TimerFixMode::ForceOn);
         assert_eq!(forwarded, vec!["-windowed", "-opengl"]);
 
+        let args_qpc = vec!["--qpc-timer".to_string(), "-windowed".to_string()];
+        let (mode_qpc, forwarded_qpc) = parse_timer_fix_mode(&args_qpc);
+        assert_eq!(mode_qpc, TimerFixMode::ForceQpc);
+        assert_eq!(forwarded_qpc, vec!["-windowed"]);
+
         let args_off = vec!["--no-timer-fix".to_string()];
         let (mode_off, forwarded_off) = parse_timer_fix_mode(&args_off);
         assert_eq!(mode_off, TimerFixMode::ForceOff);
@@ -501,11 +596,39 @@ mod tests {
     }
 
     #[test]
-    fn should_apply_timer_fix_skips_wine_in_auto_mode() {
-        assert!(should_apply_timer_fix(TimerFixMode::Auto, false));
-        assert!(!should_apply_timer_fix(TimerFixMode::Auto, true));
-        assert!(should_apply_timer_fix(TimerFixMode::ForceOn, true));
-        assert!(!should_apply_timer_fix(TimerFixMode::ForceOff, false));
+    fn resolve_timer_backend_handles_auto_and_flags() {
+        assert_eq!(
+            resolve_timer_backend(TimerFixMode::Auto, false),
+            TimerBackend::Tsc
+        );
+        assert_eq!(
+            resolve_timer_backend(TimerFixMode::Auto, true),
+            TimerBackend::None
+        );
+        assert_eq!(
+            resolve_timer_backend(TimerFixMode::ForceOn, true),
+            TimerBackend::Tsc
+        );
+        assert_eq!(
+            resolve_timer_backend(TimerFixMode::ForceQpc, true),
+            TimerBackend::Qpc
+        );
+        assert_eq!(
+            resolve_timer_backend(TimerFixMode::ForceOff, false),
+            TimerBackend::None
+        );
+    }
+
+    #[test]
+    fn build_qpc_clocks_stub_calls_qpc_and_returns_edx_eax() {
+        let stub = build_qpc_clocks_stub(0x7654_3210);
+        assert_eq!(
+            stub,
+            [
+                0x83, 0xEC, 0x08, 0x54, 0xB8, 0x10, 0x32, 0x54, 0x76, 0xFF, 0xD0, 0x58, 0x5A, 0xC3,
+                0x90, 0x90, 0x90
+            ]
+        );
     }
 
     #[test]
@@ -524,6 +647,7 @@ mod tests {
         let addrs = TimerAddresses {
             time_keeper_thread_proc: 0x0042_B9C0,
             get_cpu_frequency: 0x0042_C060,
+            get_async_time_clocks: Some(0x0042_B750),
             use_tsc: 0x0088_4C80,
             timer_ticks_per_second: 0x0083_32C0,
             timer_to_milliseconds: 0x0083_32C8,

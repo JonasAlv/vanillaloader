@@ -28,9 +28,10 @@ Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a
 
 ### Timer fix flags
 
-- **Default (no flag):** Enabled on Windows, skipped on Wine/Proton.
+- **Default (no flag):** TSC timer fix enabled on Windows, skipped on Wine/Proton.
+- **`--qpc-timer`:** Experimental `QueryPerformanceCounter` timer backend (no `RDTSC` or `Sleep(500)` calibration; works on Wine/Proton and Windows).
 - **`--no-timer-fix`:** Disable the timer fix on Windows.
-- **`--timer-fix`:** Explicitly force-enable the timer fix on Wine/Proton.
+- **`--timer-fix`:** Explicitly force-enable the TSC timer fix on Wine/Proton.
 
 ## Building on Linux (CachyOS / Arch)
 
