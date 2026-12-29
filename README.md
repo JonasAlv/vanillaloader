@@ -1,66 +1,57 @@
 # vanillaloader
 
-A minimal, zero-dependency 32-bit Win32/Wine `dlls.txt` chainloader for World of Warcraft 1.12.1 (`WoW.exe`), WotLK 3.3.5a (`Wow.exe`), and Project Epoch.
+Minimal, zero-dependency 32-bit `dlls.txt` loader for World of Warcraft on Windows and Linux (Wine / Proton).
 
-Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a lightweight alternative to `VanillaFixes.exe` — without DXVK self-tests or `dlls.txt.cache` consent prompts, and with a built-in 1000 Hz Vanilla 1.12.1 timer fix (calibrated TSC on Windows, stutter-free `QueryPerformanceCounter` on Wine/Proton).
+## Supported Clients
+
+- **Vanilla 1.12.1** (`WoW.exe`) — includes built-in 1000 Hz timer fix
+- **WotLK 3.3.5a** (`Wow.exe`) — e.g. [awesome_wotlk](https://github.com/FrostAtom/awesome_wotlk)
+- **Project Epoch** (`Wow.exe`) — e.g. [AwesomeEpoch](https://github.com/thierbig/AwesomeEpoch)
 
 ## Features
 
-- **Zero dependencies:** Pure Rust (`std` + Win32 `kernel32`/`user32` FFI).
-- **Non-invasive:** Leaves `WoW.exe` completely unmodified so launcher checksum verification stays clean.
-- **Simple `dlls.txt` format:** Reads `dlls.txt` from the game directory, ignoring blank lines, `#` comments, and case-insensitive duplicates.
-- **Built-in 1.12.1 timer fix (1000 Hz on both Windows and Linux/Wine/Proton):**
-  - On **Windows**, calibrates WoW's internal TSC timer against `QueryPerformanceCounter` via a small `TimeKeeperThreadProc` stub (same math as `VanillaFixes`, no extra DLL or background thread).
-  - On **Wine / Proton**, patches `OsGetAsyncTimeClocks` to read `QueryPerformanceCounter` directly (Linux `CLOCK_MONOTONIC` via vDSO — 1000 Hz with zero `Sleep(500)` calibration and zero stutters).
-  - Gracefully no-ops on WotLK 3.3.5a / Project Epoch.
-- **Multi-client support:** Works with Vanilla 1.12.1, WotLK 3.3.5a (including `AwesomeWotlkLib.dll` from [awesome_wotlk](https://github.com/FrostAtom/awesome_wotlk)), and Project Epoch (`AwesomeWotlkLib.dll` from [AwesomeEpoch](https://github.com/thierbig/AwesomeEpoch)).
-- **Clean injection:** Spawns `WoW.exe` with `CREATE_SUSPENDED`, injects each DLL via `VirtualAllocEx` → `WriteProcessMemory` → `CreateRemoteThread(LoadLibraryA)`, calls exported `Load()` if present, then calls `ResumeThread` and exits.
+- **Zero dependencies** — pure Rust (`std` + Win32 `kernel32`/`user32`), no extra DLLs or background threads
+- **Non-invasive** — leaves `WoW.exe` untouched on disk
+- **No prompts** — no DXVK self-test or `dlls.txt.cache` popups
+- **Clean DLL injection** — spawns suspended, loads each entry in `dlls.txt`, calls `Load()` if exported, then resumes and exits
+- **Built-in 1000 Hz timer fix (1.12.1)**
+  - **Windows:** calibrated TSC (`RDTSC`) via `TimeKeeperThreadProc` stub
+  - **Wine / Proton:** `QueryPerformanceCounter` (Linux `CLOCK_MONOTONIC`, stutter-free)
 
 ## Usage
 
-1. Place `vanillaloader.exe` in your WoW 1.12.1, WotLK 3.3.5a, or Project Epoch folder next to `WoW.exe` / `Wow.exe`.
-2. Create or edit `dlls.txt` in the same folder:
-   ```text
-   # Enabled DLL mods (one per line)
-   nampower.dll
-   UnitXP_SP3.dll
-   # Or on WotLK 3.3.5a / Project Epoch:
-   # AwesomeWotlkLib.dll
-   ```
-3. Run `vanillaloader.exe` (or `vanillaloader.exe Wow.exe` on Linux/Wine so the filename casing matches).
+- Put `vanillaloader.exe` next to `WoW.exe` / `Wow.exe`
+- List DLLs in `dlls.txt` (one per line, `#` for comments):
+  ```text
+  nampower.dll
+  UnitXP_SP3.dll
+  ```
+- Run `vanillaloader.exe` (or `vanillaloader.exe Wow.exe` if the executable name differs)
 
-### Timer fix flags
+### Flags
 
-- **Default (no flag):** TSC timer fix on Windows; QPC timer fix on Wine/Proton.
-- **`--qpc-timer`:** Force the `QueryPerformanceCounter` backend on Windows or Wine/Proton.
-- **`--timer-fix`:** Force the `RDTSC` backend on Windows or Wine/Proton.
-- **`--no-timer-fix`:** Disable the timer fix completely.
+- `--qpc-timer` — force `QueryPerformanceCounter` timer backend
+- `--timer-fix` — force `RDTSC` timer backend
+- `--no-timer-fix` — disable timer fix
 
-## Building on Linux (CachyOS / Arch)
+## Building (Linux)
 
-Install the 32-bit MinGW toolchain and Rust target:
-
-```bash
-sudo pacman -S mingw-w64-gcc
-rustup target add i686-pc-windows-gnu
-```
-
-Build the 32-bit Windows binary:
-
-```bash
-./scripts/build-win32.sh
-```
-
-Output: `target/i686-pc-windows-gnu/release/vanillaloader.exe`
-
-## Verification
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo clippy --target i686-pc-windows-gnu -- -D warnings
-cargo test
-```
+- Install toolchain:
+  ```bash
+  sudo pacman -S mingw-w64-gcc
+  rustup target add i686-pc-windows-gnu
+  ```
+- Build (`target/i686-pc-windows-gnu/release/vanillaloader.exe`):
+  ```bash
+  ./scripts/build-win32.sh
+  ```
+- Verify:
+  ```bash
+  cargo fmt --check
+  cargo clippy --all-targets -- -D warnings
+  cargo clippy --target i686-pc-windows-gnu -- -D warnings
+  cargo test
+  ```
 
 ## License
 
