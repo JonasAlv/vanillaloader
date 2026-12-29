@@ -2,7 +2,7 @@
 
 A minimal, zero-dependency 32-bit Win32/Wine `dlls.txt` chainloader for World of Warcraft 1.12.1 (`WoW.exe`), WotLK 3.3.5a (`Wow.exe`), and Project Epoch.
 
-Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a lightweight alternative to `VanillaFixes.exe` — without DXVK self-tests or `dlls.txt.cache` consent prompts, and with an optional built-in Vanilla 1.12.1 `GetTickCount()` + TSC timer fix.
+Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a lightweight alternative to `VanillaFixes.exe` — without DXVK self-tests or `dlls.txt.cache` consent prompts, and with a built-in 1000 Hz Vanilla 1.12.1 timer fix (calibrated TSC on Windows, stutter-free `QueryPerformanceCounter` on Wine/Proton).
 
 ## Features
 
