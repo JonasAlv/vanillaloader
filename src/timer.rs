@@ -159,6 +159,37 @@ pub fn scan_timer_addresses(image: &[u8], image_base: u32) -> Option<TimerAddres
     })
 }
 
+pub fn scan_pe_file_timer_addresses(raw: &[u8]) -> Option<TimerAddresses> {
+    if raw.len() < 0x40 || raw[0] != b'M' || raw[1] != b'Z' {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes(raw.get(0x3C..0x40)?.try_into().ok()?) as usize;
+    if raw.get(pe_off..pe_off + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let num_sections =
+        u16::from_le_bytes(raw.get(pe_off + 6..pe_off + 8)?.try_into().ok()?) as usize;
+    let opt_size = u16::from_le_bytes(raw.get(pe_off + 20..pe_off + 22)?.try_into().ok()?) as usize;
+    let opt_off = pe_off + 24;
+    let image_base = u32::from_le_bytes(raw.get(opt_off + 28..opt_off + 32)?.try_into().ok()?);
+    let sec_table = opt_off.checked_add(opt_size)?;
+
+    for i in 0..num_sections {
+        let s = sec_table.checked_add(i.checked_mul(40)?)?;
+        let header = raw.get(s..s + 40)?;
+        let vaddr = u32::from_le_bytes(header.get(12..16)?.try_into().ok()?);
+        let rsize = u32::from_le_bytes(header.get(16..20)?.try_into().ok()?) as usize;
+        let rptr = u32::from_le_bytes(header.get(20..24)?.try_into().ok()?) as usize;
+        let end = rptr.checked_add(rsize)?;
+        let section_bytes = raw.get(rptr..end)?;
+        let section_va = image_base.checked_add(vaddr)?;
+        if let Some(addrs) = scan_timer_addresses(section_bytes, section_va) {
+            return Some(addrs);
+        }
+    }
+    None
+}
+
 pub fn build_get_cpu_frequency_stub(ticks_per_sec: u64) -> [u8; 11] {
     let lo = (ticks_per_sec as u32).to_le_bytes();
     let hi = ((ticks_per_sec >> 32) as u32).to_le_bytes();
@@ -238,7 +269,7 @@ mod win_impl {
 
     use super::{
         TIME_KEEPER_RET_4, TimerBackend, build_get_cpu_frequency_stub, build_qpc_clocks_stub,
-        build_rel32_jmp, build_time_keeper_stub, scan_timer_addresses,
+        build_rel32_jmp, build_time_keeper_stub, scan_pe_file_timer_addresses,
     };
 
     const MEM_COMMIT: u32 = 0x0000_1000;
@@ -257,13 +288,6 @@ mod win_impl {
             fl_allocation_type: u32,
             fl_protect: u32,
         ) -> *mut c_void;
-        fn ReadProcessMemory(
-            h_process: *mut c_void,
-            lp_base_address: *const c_void,
-            lp_buffer: *mut c_void,
-            n_size: usize,
-            lp_number_of_bytes_read: *mut usize,
-        ) -> i32;
         fn WriteProcessMemory(
             h_process: *mut c_void,
             lp_base_address: *mut c_void,
@@ -421,22 +445,6 @@ mod win_impl {
         Ok(())
     }
 
-    fn read_pe_image_bounds(target_exe: &Path) -> Option<(u32, usize)> {
-        let raw = std::fs::read(target_exe).ok()?;
-        if raw.len() < 0x40 || raw[0] != b'M' || raw[1] != b'Z' {
-            return None;
-        }
-        let pe_off = u32::from_le_bytes(raw.get(0x3C..0x40)?.try_into().ok()?) as usize;
-        if raw.get(pe_off..pe_off + 4)? != b"PE\0\0" {
-            return None;
-        }
-        let opt_off = pe_off + 24;
-        let image_base = u32::from_le_bytes(raw.get(opt_off + 28..opt_off + 32)?.try_into().ok()?);
-        let size_of_image =
-            u32::from_le_bytes(raw.get(opt_off + 56..opt_off + 60)?.try_into().ok()?) as usize;
-        Some((image_base, size_of_image))
-    }
-
     fn resolve_qpc_addr() -> Option<u32> {
         let kernel32 = CString::new("kernel32.dll").ok()?;
         let proc_name = CString::new("QueryPerformanceCounter").ok()?;
@@ -463,29 +471,10 @@ mod win_impl {
         if backend == TimerBackend::None {
             return Ok(false);
         }
-        let Some((image_base, size_of_image)) = read_pe_image_bounds(target_exe) else {
+        let Ok(raw) = std::fs::read(target_exe) else {
             return Ok(false);
         };
-        if size_of_image == 0 || size_of_image > 64 * 1024 * 1024 {
-            return Ok(false);
-        }
-
-        let mut image = vec![0u8; size_of_image];
-        let mut bytes_read = 0usize;
-        // SAFETY: Reads the mapped image from the suspended target process.
-        let ok = unsafe {
-            ReadProcessMemory(
-                h_process,
-                image_base as usize as *const c_void,
-                image.as_mut_ptr().cast(),
-                image.len(),
-                &mut bytes_read,
-            )
-        };
-        if ok == 0 || bytes_read == 0 {
-            return Ok(false);
-        }
-        let Some(addrs) = scan_timer_addresses(&image[..bytes_read], image_base) else {
+        let Some(addrs) = scan_pe_file_timer_addresses(&raw) else {
             return Ok(false);
         };
 
@@ -503,10 +492,10 @@ mod win_impl {
             }
             TimerBackend::Qpc => {
                 let Some(clocks_addr) = addrs.get_async_time_clocks else {
-                    return Ok(false);
+                    return Err("QPC timer: OsGetAsyncTimeClocks signature not found".to_string());
                 };
                 let Some(qpc_fn) = resolve_qpc_addr() else {
-                    return Ok(false);
+                    return Err("QPC timer: failed to resolve QueryPerformanceCounter".to_string());
                 };
                 let mut freq: i64 = 0;
                 let mut qpc: i64 = 0;
@@ -518,7 +507,7 @@ mod win_impl {
                     (f, c, t)
                 };
                 if freq_ok == 0 || qpc_ok == 0 || freq <= 0 {
-                    return Ok(false);
+                    return Err("QPC timer: QueryPerformanceCounter/Frequency failed".to_string());
                 }
                 let qpc_stub = build_qpc_clocks_stub(qpc_fn);
                 write_remote_bytes(h_process, clocks_addr, &qpc_stub)?;
