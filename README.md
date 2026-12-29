@@ -9,7 +9,10 @@ Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a
 - **Zero dependencies:** Pure Rust (`std` + Win32 `kernel32`/`user32` FFI).
 - **Non-invasive:** Leaves `WoW.exe` completely unmodified so launcher checksum verification stays clean.
 - **Simple `dlls.txt` format:** Reads `dlls.txt` from the game directory, ignoring blank lines, `#` comments, and case-insensitive duplicates.
-- **Built-in 1.12.1 timer fix:** Calibrates WoW's internal TSC timer against `QueryPerformanceCounter` and aligns it with `GetTickCount()` via a small `TimeKeeperThreadProc` stub (same math as `VanillaFixes`, no extra DLL or background thread). Enabled by default on Windows, skipped by default on Wine/Proton (which already has a high-resolution monotonic `GetTickCount()`), and gracefully no-ops on WotLK 3.3.5a / Project Epoch.
+- **Built-in 1.12.1 timer fix (1000 Hz on both Windows and Linux/Wine/Proton):**
+  - On **Windows**, calibrates WoW's internal TSC timer against `QueryPerformanceCounter` via a small `TimeKeeperThreadProc` stub (same math as `VanillaFixes`, no extra DLL or background thread).
+  - On **Wine / Proton**, patches `OsGetAsyncTimeClocks` to read `QueryPerformanceCounter` directly (Linux `CLOCK_MONOTONIC` via vDSO — 1000 Hz with zero `Sleep(500)` calibration and zero stutters).
+  - Gracefully no-ops on WotLK 3.3.5a / Project Epoch.
 - **Multi-client support:** Works with Vanilla 1.12.1, WotLK 3.3.5a (including `AwesomeWotlkLib.dll` from [awesome_wotlk](https://github.com/FrostAtom/awesome_wotlk)), and Project Epoch (`AwesomeWotlkLib.dll` from [AwesomeEpoch](https://github.com/thierbig/AwesomeEpoch)).
 - **Clean injection:** Spawns `WoW.exe` with `CREATE_SUSPENDED`, injects each DLL via `VirtualAllocEx` → `WriteProcessMemory` → `CreateRemoteThread(LoadLibraryA)`, calls exported `Load()` if present, then calls `ResumeThread` and exits.
 
@@ -28,10 +31,10 @@ Built for Linux (`umu-run`, Steam Proton, `wine-cachyOS`, Wine) and Windows as a
 
 ### Timer fix flags
 
-- **Default (no flag):** TSC timer fix enabled on Windows, skipped on Wine/Proton.
-- **`--qpc-timer`:** Experimental `QueryPerformanceCounter` timer backend (no `RDTSC` or `Sleep(500)` calibration; works on Wine/Proton and Windows).
-- **`--no-timer-fix`:** Disable the timer fix on Windows.
-- **`--timer-fix`:** Explicitly force-enable the TSC timer fix on Wine/Proton.
+- **Default (no flag):** TSC timer fix on Windows; QPC timer fix on Wine/Proton.
+- **`--qpc-timer`:** Force the `QueryPerformanceCounter` backend on Windows or Wine/Proton.
+- **`--timer-fix`:** Force the `RDTSC` backend on Windows or Wine/Proton.
+- **`--no-timer-fix`:** Disable the timer fix completely.
 
 ## Building on Linux (CachyOS / Arch)
 

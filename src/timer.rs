@@ -97,7 +97,7 @@ pub fn resolve_timer_backend(mode: TimerFixMode, is_wine: bool) -> TimerBackend 
         TimerFixMode::ForceOff => TimerBackend::None,
         TimerFixMode::Auto => {
             if is_wine {
-                TimerBackend::None
+                TimerBackend::Qpc
             } else {
                 TimerBackend::Tsc
             }
@@ -592,7 +592,7 @@ mod tests {
         );
         assert_eq!(
             resolve_timer_backend(TimerFixMode::Auto, true),
-            TimerBackend::None
+            TimerBackend::Qpc
         );
         assert_eq!(
             resolve_timer_backend(TimerFixMode::ForceOn, true),
