@@ -141,6 +141,43 @@ pub fn build_get_cpu_frequency_stub(ticks_per_sec: u64) -> [u8; 11] {
     ]
 }
 
+fn push_mov_abs_u32(out: &mut Vec<u8>, addr: u32, value: u32) {
+    out.push(0xC7);
+    out.push(0x05);
+    out.extend_from_slice(&addr.to_le_bytes());
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_mov_abs_u64(out: &mut Vec<u8>, addr: u32, value: u64) {
+    push_mov_abs_u32(out, addr, value as u32);
+    push_mov_abs_u32(out, addr.wrapping_add(4), (value >> 32) as u32);
+}
+
+pub fn build_time_keeper_stub(
+    addrs: &TimerAddresses,
+    ticks_per_sec: u64,
+    timer_to_ms: f64,
+    timer_offset: f64,
+) -> Vec<u8> {
+    let mut code = Vec::with_capacity(75);
+    push_mov_abs_u64(&mut code, addrs.timer_ticks_per_second, ticks_per_sec);
+    push_mov_abs_u64(
+        &mut code,
+        addrs.timer_to_milliseconds,
+        timer_to_ms.to_bits(),
+    );
+    push_mov_abs_u64(&mut code, addrs.timer_offset, timer_offset.to_bits());
+    push_mov_abs_u32(&mut code, addrs.use_tsc, 1);
+    code.extend_from_slice(&[0x33, 0xC0, 0xC2, 0x04, 0x00]);
+    code
+}
+
+pub fn build_rel32_jmp(from_addr: u32, to_addr: u32) -> [u8; 5] {
+    let rel = to_addr.wrapping_sub(from_addr.wrapping_add(5));
+    let b = rel.to_le_bytes();
+    [0xE9, b[0], b[1], b[2], b[3]]
+}
+
 #[cfg(windows)]
 pub use win_impl::{apply_timer_fix, is_running_under_wine};
 
@@ -164,8 +201,13 @@ mod win_impl {
     use std::ffi::{CString, c_void};
     use std::path::Path;
 
-    use super::{TIME_KEEPER_RET_4, build_get_cpu_frequency_stub, scan_timer_addresses};
+    use super::{
+        TIME_KEEPER_RET_4, build_get_cpu_frequency_stub, build_rel32_jmp, build_time_keeper_stub,
+        scan_timer_addresses,
+    };
 
+    const MEM_COMMIT: u32 = 0x0000_1000;
+    const MEM_RESERVE: u32 = 0x0000_2000;
     const PAGE_EXECUTE_READWRITE: u32 = 0x40;
     const THREAD_PRIORITY_HIGHEST: i32 = 2;
 
@@ -173,6 +215,13 @@ mod win_impl {
     unsafe extern "system" {
         fn GetModuleHandleA(lp_module_name: *const i8) -> *mut c_void;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const i8) -> *mut c_void;
+        fn VirtualAllocEx(
+            h_process: *mut c_void,
+            lp_address: *mut c_void,
+            dw_size: usize,
+            fl_allocation_type: u32,
+            fl_protect: u32,
+        ) -> *mut c_void;
         fn ReadProcessMemory(
             h_process: *mut c_void,
             lp_base_address: *const c_void,
@@ -388,21 +437,41 @@ mod win_impl {
         let gtc = unsafe { GetTickCount() } as f64;
         let tsc = read_tsc() as f64;
         let timer_offset = gtc - (tsc * timer_to_ms);
-        let use_tsc: u32 = 1;
 
-        write_remote_bytes(
-            h_process,
-            addrs.timer_ticks_per_second,
-            &ticks_per_sec.to_le_bytes(),
-        )?;
-        write_remote_bytes(
-            h_process,
-            addrs.timer_to_milliseconds,
-            &timer_to_ms.to_le_bytes(),
-        )?;
-        write_remote_bytes(h_process, addrs.use_tsc, &use_tsc.to_le_bytes())?;
-        write_remote_bytes(h_process, addrs.timer_offset, &timer_offset.to_le_bytes())?;
-        write_remote_bytes(h_process, addrs.time_keeper_thread_proc, &TIME_KEEPER_RET_4)?;
+        let stub = build_time_keeper_stub(&addrs, ticks_per_sec, timer_to_ms, timer_offset);
+        // SAFETY: Allocates a small RWX page in the suspended target process for the TimeKeeper stub.
+        let remote_stub = unsafe {
+            VirtualAllocEx(
+                h_process,
+                std::ptr::null_mut(),
+                stub.len(),
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            )
+        };
+        if !remote_stub.is_null() {
+            let mut written = 0usize;
+            // SAFETY: remote_stub was just allocated for stub.len() writable bytes.
+            let ok = unsafe {
+                WriteProcessMemory(
+                    h_process,
+                    remote_stub,
+                    stub.as_ptr().cast(),
+                    stub.len(),
+                    &mut written,
+                )
+            };
+            if ok != 0 && written == stub.len() {
+                let jmp =
+                    build_rel32_jmp(addrs.time_keeper_thread_proc, remote_stub as usize as u32);
+                write_remote_bytes(h_process, addrs.time_keeper_thread_proc, &jmp)?;
+            } else {
+                write_remote_bytes(h_process, addrs.time_keeper_thread_proc, &TIME_KEEPER_RET_4)?;
+            }
+        } else {
+            write_remote_bytes(h_process, addrs.time_keeper_thread_proc, &TIME_KEEPER_RET_4)?;
+        }
+
         let freq_stub = build_get_cpu_frequency_stub(ticks_per_sec);
         write_remote_bytes(h_process, addrs.get_cpu_frequency, &freq_stub)?;
 
@@ -447,6 +516,25 @@ mod tests {
             [
                 0xB8, 0x89, 0x67, 0x45, 0x23, 0xBA, 0x01, 0x00, 0x00, 0x00, 0xC3
             ]
+        );
+    }
+
+    #[test]
+    fn build_time_keeper_stub_writes_all_timer_globals_and_returns() {
+        let addrs = TimerAddresses {
+            time_keeper_thread_proc: 0x0042_B9C0,
+            get_cpu_frequency: 0x0042_C060,
+            use_tsc: 0x0088_4C80,
+            timer_ticks_per_second: 0x0083_32C0,
+            timer_to_milliseconds: 0x0083_32C8,
+            timer_offset: 0x0088_4C88,
+        };
+        let stub = build_time_keeper_stub(&addrs, 3_000_000_000, 1000.0 / 3_000_000_000.0, 42.0);
+        assert_eq!(stub.len(), 75);
+        assert_eq!(&stub[70..75], &[0x33, 0xC0, 0xC2, 0x04, 0x00]);
+        assert_eq!(
+            build_rel32_jmp(0x0042_B9C0, 0x0050_0000),
+            [0xE9, 0x3B, 0x46, 0x0D, 0x00]
         );
     }
 
