@@ -59,7 +59,23 @@ pub fn resolve_target_exe(game_dir: &Path, arg: Option<&str>) -> PathBuf {
     let resolved = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
-        game_dir.join(candidate)
+        let exact = game_dir.join(candidate);
+        if exact.is_file() {
+            exact
+        } else if let Some(file_name) = candidate.file_name().and_then(|s| s.to_str())
+            && candidate.components().count() == 1
+            && let Ok(entries) = std::fs::read_dir(game_dir)
+            && let Some(found) = entries.flatten().find_map(|entry| {
+                let entry_name = entry.file_name();
+                let entry_str = entry_name.to_str()?;
+                (entry_str.eq_ignore_ascii_case(file_name) && entry.path().is_file())
+                    .then(|| entry.path())
+            })
+        {
+            found
+        } else {
+            exact
+        }
     };
     strip_verbatim_prefix(resolved)
 }
