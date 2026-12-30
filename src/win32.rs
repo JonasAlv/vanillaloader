@@ -244,6 +244,8 @@ fn inject_all(h_process: *mut c_void, game_dir: &Path, dlls: &[String]) -> Resul
         ));
     }
 
+    let mut loaded: Vec<(std::path::PathBuf, u32, &str)> = Vec::with_capacity(dlls.len());
+
     for dll in dlls {
         let dll_path = {
             let p = Path::new(dll);
@@ -352,6 +354,10 @@ fn inject_all(h_process: *mut c_void, game_dir: &Path, dlls: &[String]) -> Resul
             return Err(format!("LoadLibraryA failed for {dll}"));
         }
 
+        loaded.push((dll_path, remote_base, dll.as_str()));
+    }
+
+    for (dll_path, remote_base, dll) in loaded {
         call_exported_load(h_process, &dll_path, remote_base, dll)?;
     }
 
